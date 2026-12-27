@@ -129,23 +129,30 @@ class YtDlpAudioResolver extends AudioResolver {
   }
 
   async getAudioUrlFromVideo(video: YouTubeVideo): Promise<string | undefined> {
-    if (video.url) {
-      return video.url
-    } else {
-      // We need to retrieve the audio URL first.
-      // This may return a local filesystem URL if the file has been downloaded before.
+    // Always go through the backend: search results carry a direct googlevideo
+    // URL that the browser cannot play (YouTube rejects its open-ended Range
+    // requests), while the backend returns a local data URL / downloads it.
+    try {
       const result = await call<[string], string | null>(
         'single_yt_url',
         video.id
       )
       return result || undefined
+    } catch (e) {
+      console.error(e)
+      return undefined
     }
   }
 
   async downloadAudio(video: YouTubeVideo): Promise<boolean> {
     try {
-      await call<[string]>('download_yt_audio', video.id)
-      return true
+      const result = await call<[string], boolean | null>(
+        'download_yt_audio',
+        video.id
+      )
+      // Older backends returned null on success; only an explicit false means
+      // the download failed.
+      return result !== false
     } catch (e) {
       console.error(e)
       return false

@@ -34,6 +34,7 @@
   "noMusicLabel": "No Music",
   "overrides": "Overrides",
   "play": "Play",
+  "playbackFailed": "Could not play this music.",
   "prefetch": "Preload theme music",
   "prefetchDescription": "Automatically download themes for recent games in the background, so they play without a delay. Requires yt-dlp.",
   "prefetchRecentlyAdded": "Recently added games",

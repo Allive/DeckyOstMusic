@@ -93,7 +93,14 @@ export async function prefetchRecentThemes(settings: Settings): Promise<void> {
       }
 
       // download_yt_audio is a no-op when the file already exists.
-      await resolver.downloadAudio({ id: videoId })
+      const downloaded = await resolver.downloadAudio({ id: videoId })
+      if (!downloaded) {
+        console.error(
+          '[GameThemeMusic] prefetch download failed for',
+          app.appid,
+          videoId
+        )
+      }
     } catch (err) {
       console.error('[GameThemeMusic] prefetch failed for', app.appid, err)
     }

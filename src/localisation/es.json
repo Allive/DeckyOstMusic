@@ -34,6 +34,7 @@
   "noMusicLabel": "Sin música",
   "overrides": "Perfiles de control manual",
   "play": "Reproducir",
+  "playbackFailed": "No se pudo reproducir esta música.",
   "reset": "Reset",
   "resetVolume": "Reiniciar",
   "restoreDownloads": "Restore downloads",
