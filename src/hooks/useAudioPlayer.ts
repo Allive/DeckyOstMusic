@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useAudioLoaderCompatState } from '../state/AudioLoaderCompatState'
 
+const MEDIA_ERROR_DESCRIPTIONS: Record<number, string> = {
+  1: 'Audio playback was aborted.',
+  2: 'Network error while loading the audio.',
+  3: 'The audio could not be decoded.',
+  4: 'Audio format not supported or the source could not be loaded.'
+}
+
 const useAudioPlayer = (
   audioUrl: string | undefined
 ): {
@@ -11,6 +18,7 @@ const useAudioPlayer = (
   togglePlay: () => void
   isPlaying: boolean
   isReady: boolean
+  error: string | null
 } => {
   const { setOnThemePage, onAppPage } = useAudioLoaderCompatState()
   if (!onAppPage) {
@@ -23,15 +31,39 @@ const useAudioPlayer = (
     return audio
   }, [])
 
-  audioPlayer.oncanplaythrough = () => {
-    setIsReady(true)
-    setOnThemePage(true)
-  }
-
   const [isPlaying, setIsPlaying] = useState(false)
   const [isReady, setIsReady] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
+    const onCanPlayThrough = () => {
+      setIsReady(true)
+      setOnThemePage(true)
+    }
+    const onError = () => {
+      const mediaError = audioPlayer.error
+      const description = mediaError
+        ? MEDIA_ERROR_DESCRIPTIONS[mediaError.code] ||
+          `Media error ${mediaError.code}.`
+        : 'Unknown audio playback error.'
+      const message = mediaError?.message
+        ? `${description} (${mediaError.message})`
+        : description
+      console.error('[GameThemeMusic] audio playback error:', message)
+      setError(message)
+      setIsReady(false)
+      setIsPlaying(false)
+    }
+    audioPlayer.addEventListener('canplaythrough', onCanPlayThrough)
+    audioPlayer.addEventListener('error', onError)
+    return () => {
+      audioPlayer.removeEventListener('canplaythrough', onCanPlayThrough)
+      audioPlayer.removeEventListener('error', onError)
+    }
+  }, [audioPlayer])
+
+  useEffect(() => {
+    setError(null)
     if (audioUrl?.length) {
       audioPlayer.src = audioUrl
       audioPlayer.loop = true
@@ -56,26 +88,41 @@ const useAudioPlayer = (
   }, [])
 
   function play() {
-    if (audioPlayer.readyState === HTMLMediaElement.HAVE_ENOUGH_DATA) {
-      audioPlayer.play()
-      setIsPlaying(true)
-      setOnThemePage(true)
+    if (!audioPlayer.src) return
+    setError(null)
+    setOnThemePage(true)
+    setIsPlaying(true)
+    try {
+      const promise = audioPlayer.play()
+      if (promise) {
+        promise.catch((err) => {
+          // AbortError is expected if playback is stopped/switched early.
+          if (err?.name === 'AbortError') return
+          console.error('[GameThemeMusic] audio play failed:', err)
+          setError(err?.message || 'audio play failed')
+          setIsPlaying(false)
+        })
+      }
+    } catch (err) {
+      console.error('[GameThemeMusic] audio play threw:', err)
+      setError(err instanceof Error ? err.message : 'audio play failed')
+      setIsPlaying(false)
     }
   }
 
   function pause() {
     if (!audioPlayer.paused && !audioPlayer.ended) {
       audioPlayer.pause()
-      setIsPlaying(false)
     }
+    setIsPlaying(false)
   }
 
   function stop() {
     if (!audioPlayer.paused || audioPlayer.currentTime > 0) {
       audioPlayer.pause()
       audioPlayer.currentTime = 0
-      setIsPlaying(false)
     }
+    setIsPlaying(false)
   }
 
   function togglePlay() {
@@ -89,8 +136,8 @@ const useAudioPlayer = (
 
   function unload() {
     stop()
-    audioPlayer.src = ''
-    setIsPlaying(false)
+    audioPlayer.removeAttribute('src')
+    audioPlayer.load()
     setIsReady(false)
     setOnThemePage(false)
   }
@@ -102,7 +149,8 @@ const useAudioPlayer = (
     setVolume,
     togglePlay,
     isPlaying,
-    isReady
+    isReady,
+    error
   }
 }
 

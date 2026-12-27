@@ -7,7 +7,23 @@ import {
 } from '../../types/YouTube'
 import { Settings, defaultSettings } from '../hooks/useSettings'
 
+const errorMessage = (err: unknown): string => {
+  if (err instanceof Error) return err.message
+  if (typeof err === 'string') return err
+  try {
+    return JSON.stringify(err)
+  } catch {
+    return String(err)
+  }
+}
+
 abstract class AudioResolver {
+  protected lastError?: string
+
+  getLastError(): string | undefined {
+    return this.lastError
+  }
+
   abstract getYouTubeSearchResults(
     searchTerm: string
   ): AsyncIterable<YouTubeVideoPreview>
@@ -43,6 +59,7 @@ class InvidiousAudioResolver extends AudioResolver {
   async *getYouTubeSearchResults(
     searchTerm: string
   ): AsyncIterable<YouTubeVideoPreview> {
+    this.lastError = undefined
     try {
       const encodedSearchTerm = `${encodeURIComponent(searchTerm)}`
       const endpoint = await this.getEndpoint()
@@ -60,15 +77,21 @@ class InvidiousAudioResolver extends AudioResolver {
                 res.videoThumbnails?.[0].url || 'https://i.ytimg.com/vi/0.jpg'
             }))
             .filter((res) => res.id.length)
+        } else {
+          this.lastError = 'No search results returned by Invidious.'
         }
+      } else {
+        this.lastError = `Invidious search failed (HTTP ${res.status}).`
       }
     } catch (err) {
+      this.lastError = `Invidious search failed: ${errorMessage(err)}`
       console.debug(err)
     }
     return
   }
 
   async getAudioUrlFromVideo(video: YouTubeVideo): Promise<string | undefined> {
+    this.lastError = undefined
     try {
       const endpoint = await this.getEndpoint()
       const res = await fetch(
@@ -84,19 +107,25 @@ class InvidiousAudioResolver extends AudioResolver {
         const audio = audios.reduce((prev, current) => {
           return prev.audioSampleRate > current.audioSampleRate ? prev : current
         }, audios[0])
-
-        return audio?.url
+        if (audio?.url) return audio.url
+        this.lastError = 'No compatible audio stream found in Invidious.'
+        return undefined
       }
+      this.lastError = `Invidious video request failed (HTTP ${res.status}).`
     } catch (err) {
+      this.lastError = `Invidious audio resolution failed: ${errorMessage(err)}`
       console.log(err)
     }
     return undefined
   }
 
   async downloadAudio(video: YouTubeVideo): Promise<boolean> {
+    this.lastError = undefined
     if (!video.url) {
       video.url = await this.getAudioUrlFromVideo(video)
       if (!video.url) {
+        this.lastError =
+          this.lastError || 'Could not resolve the audio stream URL.'
         return false
       }
     }
@@ -104,6 +133,7 @@ class InvidiousAudioResolver extends AudioResolver {
       await call<[string, string]>('download_url', video.url, video.id)
       return true
     } catch (e) {
+      this.lastError = `Could not download audio: ${errorMessage(e)}`
       console.error(e)
       return false
     }
@@ -114,6 +144,7 @@ class YtDlpAudioResolver extends AudioResolver {
   async *getYouTubeSearchResults(
     searchTerm: string
   ): AsyncIterable<YouTubeVideoPreview> {
+    this.lastError = undefined
     try {
       await call<[string]>('search_yt', searchTerm)
       let result = await call<[], YouTubeVideoPreview | null>('next_yt_result')
@@ -123,30 +154,66 @@ class YtDlpAudioResolver extends AudioResolver {
       }
       return
     } catch (err) {
+      this.lastError = `YouTube search failed: ${errorMessage(err)}`
       console.error(err)
     }
     return
   }
 
+  private async getBackendError(videoId: string): Promise<string | undefined> {
+    try {
+      const detail = await call<[string], string | null>(
+        'get_download_error',
+        videoId
+      )
+      return detail || undefined
+    } catch {
+      return undefined
+    }
+  }
+
   async getAudioUrlFromVideo(video: YouTubeVideo): Promise<string | undefined> {
-    if (video.url) {
-      return video.url
-    } else {
-      // We need to retrieve the audio URL first.
-      // This may return a local filesystem URL if the file has been downloaded before.
+    // Always go through the backend: search results carry a direct googlevideo
+    // URL that the browser cannot play (YouTube rejects its open-ended Range
+    // requests), while the backend returns a local data URL / downloads it.
+    this.lastError = undefined
+    try {
       const result = await call<[string], string | null>(
         'single_yt_url',
         video.id
       )
-      return result || undefined
+      if (result) return result
+      this.lastError =
+        (await this.getBackendError(video.id)) ||
+        'Could not download or resolve audio for this video.'
+      return undefined
+    } catch (e) {
+      const detail = await this.getBackendError(video.id)
+      this.lastError = detail || `Audio download failed: ${errorMessage(e)}`
+      console.error(e)
+      return undefined
     }
   }
 
   async downloadAudio(video: YouTubeVideo): Promise<boolean> {
+    this.lastError = undefined
     try {
-      await call<[string]>('download_yt_audio', video.id)
+      const result = await call<[string], boolean | null>(
+        'download_yt_audio',
+        video.id
+      )
+      // Older backends returned null on success; only an explicit false means
+      // the download failed.
+      if (result === false) {
+        this.lastError =
+          (await this.getBackendError(video.id)) ||
+          'yt-dlp could not download this audio track.'
+        return false
+      }
       return true
     } catch (e) {
+      const detail = await this.getBackendError(video.id)
+      this.lastError = detail || `Download failed: ${errorMessage(e)}`
       console.error(e)
       return false
     }

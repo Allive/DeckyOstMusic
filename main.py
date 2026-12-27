@@ -17,11 +17,28 @@ class Plugin:
     yt_process: asyncio.subprocess.Process | None = None
     # We need this lock to make sure the process output isn't read by two concurrent readers at once.
     yt_process_lock = asyncio.Lock()
+    # Serialize downloads for the same video id (e.g. prefetch + page request).
+    download_locks: dict[str, asyncio.Lock] = {}
+    # Last download error per video id, exposed to the frontend for UI messages.
+    download_errors: dict[str, str] = {}
     # Open file handle receiving the current yt-dlp process' stderr.
     yt_stderr_file = None
     music_path = f"{decky.DECKY_PLUGIN_RUNTIME_DIR}/music"
     cache_path = f"{decky.DECKY_PLUGIN_RUNTIME_DIR}/cache"
     ssl_context = ssl.create_default_context(cafile=certifi.where())
+    _audio_mime_types = {
+        "aac": "audio/aac",
+        "flac": "audio/flac",
+        "m4a": "audio/mp4",
+        "mp3": "audio/mpeg",
+        "mp4": "audio/mp4",
+        "oga": "audio/ogg",
+        "ogg": "audio/ogg",
+        "opus": "audio/ogg",
+        "wav": "audio/wav",
+        "weba": "audio/webm",
+        "webm": "audio/webm",
+    }
 
     async def _main(self):
         self.settings = SettingsManager(
@@ -141,7 +158,6 @@ class Plugin:
         # that would abort the whole search and leave the UI list empty.
         video_id = entry.get("id")
         return {
-            "url": entry.get("url"),
             "title": entry.get("title") or video_id,
             "id": video_id,
             "thumbnail": entry.get("thumbnail")
@@ -154,58 +170,128 @@ class Plugin:
 
     def local_match(self, id: str) -> str | None:
         local_matches = [
-            x for x in glob.glob(f"{self.music_path}/{id}.*") if os.path.isfile(x)
+            x
+            for x in glob.glob(f"{self.music_path}/{id}.*")
+            if os.path.isfile(x) and not x.endswith((".part", ".ytdl"))
         ]
         if len(local_matches) == 0:
             return None
+        if len(local_matches) > 1:
+            decky.logger.warning(
+                "local_match: multiple audio files found for %s: %s",
+                id,
+                local_matches,
+            )
+        return sorted(local_matches)[0]
 
-        assert (
-            len(local_matches) == 1
-        ), "More than one downloaded audio with same ID found."
-        return local_matches[0]
+    @staticmethod
+    def _audio_data_url(path: str) -> str:
+        # We cannot use local file paths in <audio> elements, so convert the
+        # downloaded file to a base64 data URL with a proper MIME type.
+        extension = path.rsplit(".", 1)[-1].lower()
+        mime = Plugin._audio_mime_types.get(extension, f"audio/{extension}")
+        with open(path, "rb") as file:
+            encoded = base64.b64encode(file.read()).decode()
+        return f"data:{mime};base64,{encoded}"
+
+    @staticmethod
+    def _summarize_error(stderr: str, returncode: int) -> str:
+        lines = [
+            line.strip()
+            for line in stderr.splitlines()
+            if line.strip() and not line.strip().startswith("WARNING")
+        ]
+        error_line = next(
+            (line for line in reversed(lines) if line.startswith("ERROR")),
+            lines[-1] if lines else "",
+        )
+        return error_line[:400] or f"yt-dlp exited with code {returncode}"
+
+    async def get_download_error(self, id: str) -> str | None:
+        return self.download_errors.get(id)
 
     async def single_yt_url(self, id: str):
         local_match = self.local_match(id)
-        if local_match is not None:
-            # The audio has already been downloaded, so we can just use that one.
-            # However, we cannot use local paths in the <audio> elements, so we'll
-            # convert this to a base64-encoded data URL first.
-            extension = local_match.split(".")[-1]
-            with open(local_match, "rb") as file:
-                return f"data:audio/{extension};base64,{base64.b64encode(file.read()).decode()}"
-        result = await asyncio.create_subprocess_exec(
-            f"{decky.DECKY_PLUGIN_DIR}/bin/yt-dlp",
-            f"{id}",
-            "-j",
-            "-f",
-            "bestaudio",
-            stdout=asyncio.subprocess.PIPE,
-            env=self._subprocess_env(),
-        )
-        if (
-            result.stdout is None
-            or len(output := (await result.stdout.read()).strip()) == 0
-        ):
-            return None
-        entry = json.loads(output)
-        return entry["url"]
+        if local_match is None:
+            # YouTube's direct format URLs now reject the open-ended Range
+            # requests that browsers and <audio> send (HTTP 403), so download
+            # the audio locally and return a data URL that can always be played.
+            if not await self.download_yt_audio(id):
+                self.download_errors.setdefault(
+                    id, "Could not download audio for this video."
+                )
+                return None
+            local_match = self.local_match(id)
+            if local_match is None:
+                self.download_errors[id] = (
+                    "Downloaded audio file could not be found on disk."
+                )
+                return None
+        return self._audio_data_url(local_match)
 
-    async def download_yt_audio(self, id: str):
+    async def download_yt_audio(self, id: str) -> bool:
         if self.local_match(id) is not None:
             # Already downloaded—there's nothing we need to do.
-            return
-        process = await asyncio.create_subprocess_exec(
-            f"{decky.DECKY_PLUGIN_DIR}/bin/yt-dlp",
-            f"{id}",
-            "-f",
-            "bestaudio",
-            "-o",
-            "%(id)s.%(ext)s",
-            "-P",
-            self.music_path,
-            env=self._subprocess_env(),
-        )
-        await process.communicate()
+            self.download_errors.pop(id, None)
+            return True
+        os.makedirs(self.music_path, exist_ok=True)
+        lock = self.download_locks.setdefault(id, asyncio.Lock())
+        async with lock:
+            if self.local_match(id) is not None:
+                self.download_errors.pop(id, None)
+                return True
+            attempts = 4
+            last_error = ""
+            last_returncode = 0
+            for attempt in range(1, attempts + 1):
+                process = await asyncio.create_subprocess_exec(
+                    f"{decky.DECKY_PLUGIN_DIR}/bin/yt-dlp",
+                    f"{id}",
+                    "-f",
+                    "bestaudio",
+                    "-o",
+                    "%(id)s.%(ext)s",
+                    "-P",
+                    self.music_path,
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.PIPE,
+                    env=self._subprocess_env(),
+                )
+                _, stderr = await process.communicate()
+                if process.returncode == 0 and self.local_match(id) is not None:
+                    self.download_errors.pop(id, None)
+                    return True
+
+                last_returncode = process.returncode
+                last_error = stderr.decode(errors="replace").strip()[-1000:]
+                # Remove the .part/.ytdl leftovers from the failed attempt so
+                # they can never be mistaken for a finished download.
+                for leftover in glob.glob(f"{self.music_path}/{id}.*"):
+                    if leftover.endswith((".part", ".ytdl")):
+                        try:
+                            os.remove(leftover)
+                        except OSError:
+                            pass
+                decky.logger.warning(
+                    "download_yt_audio attempt %s/%s failed for %s (exit %s): %s",
+                    attempt,
+                    attempts,
+                    id,
+                    process.returncode,
+                    last_error,
+                )
+                if attempt < attempts:
+                    await asyncio.sleep(0.5 * attempt)
+
+            summary = self._summarize_error(last_error, last_returncode)
+            self.download_errors[id] = summary
+            decky.logger.error(
+                "download_yt_audio failed for %s after %s attempts: %s",
+                id,
+                attempts,
+                summary,
+            )
+            return False
 
     async def download_url(self, url: str, id: str):
         async with aiohttp.ClientSession() as session:

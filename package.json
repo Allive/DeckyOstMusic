@@ -41,13 +41,13 @@
   "remote_binary": [
     {
       "name": "yt-dlp",
-      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.06.09/yt-dlp",
-      "sha256hash": "e5d57466682cfa9d61e9cf7c8a4f09b00f4a62af37d3bbdc4bcffdf63615feac"
+      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp",
+      "sha256hash": "64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf"
     }
   ],
   "devDependencies": {
     "@decky/rollup": "^1.0.2",
-    "@decky/ui": "^4.8.2",
+    "@decky/ui": "^5.0.4",
     "@eslint/js": "^9.15.0",
     "@types/react": "18.3.3",
     "@types/react-dom": "18.3.0",

@@ -26,57 +26,89 @@ export default function AudioPlayer({
   }) => Promise<void>
 }) {
   const t = useTranslations()
-  // If the URL is defined already, we don't need to load anything here.
-  const [loading, setLoading] = useState(video.url === undefined)
+  const [loading, setLoading] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const [audioUrl, setAudio] = useState<string | undefined>()
+  const [resolveError, setResolveError] = useState<string | null>(null)
   const { settings, isLoading: settingsLoading } = useSettings()
 
   const audioPlayer = useAudioPlayer(audioUrl)
 
-  useEffect(() => {
-    async function getData() {
-      const resolver = getResolver(settings.useYtDlp)
-      setLoading(true)
+  async function resolveAudioUrl(): Promise<string | undefined> {
+    if (audioUrl?.length) return audioUrl
+    const resolver = getResolver(settings.useYtDlp)
+    setLoading(true)
+    setResolveError(null)
+    try {
       const res = await resolver.getAudioUrlFromVideo(video)
-      setAudio(res)
+      if (res?.length) {
+        setAudio(res)
+        return res
+      }
+      setResolveError(resolver.getLastError() || t('playbackFailed'))
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      console.error('[GameThemeMusic] failed to resolve audio', err)
+      setResolveError(message || t('playbackFailed'))
+    } finally {
       setLoading(false)
     }
-    if (video.id.length && !settingsLoading) {
-      getData()
-    }
-  }, [video.id, settingsLoading])
+    return undefined
+  }
 
   useEffect(() => {
-    if (audioPlayer.isReady) {
-      audioPlayer.setVolume(volume)
-    }
-  }, [audioPlayer.isReady, volume])
+    audioPlayer.setVolume(volume)
+  }, [audioPlayer.isReady, volume, audioUrl])
 
   useEffect(() => {
-    if (audioPlayer.isReady) {
-      if (video.isPlaying) audioPlayer.play()
-      else audioPlayer.stop()
+    if (!audioUrl?.length) return
+    if (video.isPlaying) {
+      audioPlayer.play()
+    } else {
+      audioPlayer.stop()
     }
-  }, [video.isPlaying])
+  }, [video.isPlaying, audioUrl, audioPlayer.isReady])
 
-  function togglePlay() {
-    handlePlay(!video.isPlaying)
+  // If playback fails, reset the parent's playing state so the card doesn't
+  // stay stuck showing "Stop".
+  useEffect(() => {
+    if (audioPlayer.error && video.isPlaying) {
+      handlePlay(false)
+    }
+  }, [audioPlayer.error])
+
+  async function togglePlay() {
+    if (video.isPlaying) {
+      handlePlay(false)
+      return
+    }
+    if (settingsLoading) return
+    const url = await resolveAudioUrl()
+    if (url?.length) {
+      handlePlay(true)
+    }
   }
 
   async function selectAudio() {
-    if (audioUrl?.length && video.id.length) {
-      setDownloading(true)
-      await selectNewAudio({
-        title: video.title,
-        videoId: video.id,
-        audioUrl: audioUrl
-      })
+    if (!video.id.length || settingsLoading) return
+    setDownloading(true)
+    try {
+      const url = await resolveAudioUrl()
+      if (url?.length && video.id.length) {
+        await selectNewAudio({
+          title: video.title,
+          videoId: video.id,
+          audioUrl: url
+        })
+      }
+    } finally {
       setDownloading(false)
     }
   }
 
-  if (!loading && !audioUrl) return <></>
+  const errorDetail = resolveError || audioPlayer.error
+  const hasError = Boolean(errorDetail)
+
   return (
     <div>
       <Focusable
@@ -150,15 +182,15 @@ export default function AudioPlayer({
           >
             <DialogButton
               onClick={togglePlay}
-              disabled={loading}
-              focusable={!loading}
+              disabled={loading || settingsLoading}
+              focusable={!loading && !settingsLoading}
             >
               {video.isPlaying ? t('stop') : t('play')}
             </DialogButton>
             <div style={{ position: 'relative' }}>
               <DialogButton
-                disabled={selected || loading}
-                focusable={!selected && !loading}
+                disabled={selected || loading || settingsLoading}
+                focusable={!selected && !loading && !settingsLoading}
                 onClick={selectAudio}
               >
                 {selected
@@ -189,6 +221,33 @@ export default function AudioPlayer({
                 ''
               )}
             </div>
+            {hasError && (
+              <div
+                title={errorDetail ?? undefined}
+                style={{
+                  color: '#e5a00d',
+                  fontSize: '11px',
+                  textAlign: 'center',
+                  overflowWrap: 'anywhere',
+                  lineHeight: 1.25,
+                  maxHeight: '64px',
+                  overflow: 'hidden'
+                }}
+              >
+                <div>{t('playbackFailed')}</div>
+                {errorDetail && errorDetail !== t('playbackFailed') && (
+                  <div
+                    style={{
+                      opacity: 0.85,
+                      fontSize: '10px',
+                      marginTop: '2px'
+                    }}
+                  >
+                    {errorDetail}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </Focusable>

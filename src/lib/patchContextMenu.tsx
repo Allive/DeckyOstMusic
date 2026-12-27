@@ -4,6 +4,7 @@ import {
   fakeRenderComponent,
   findInReactTree,
   findModuleByExport,
+  findVar,
   MenuItem,
   Navigation,
   Patch
@@ -26,13 +27,15 @@ function ChangeMusicButton({ appId }: { appId: number }) {
 
 /**
  * Resolves the game's appid from the context-menu component.
- * Older Steam clients exposed it on the owner fiber as
- * `_owner.pendingProps.overview.appid`; newer clients (Oct 2025+) instead
- * carry it as `app.appid` somewhere in the `props.children` tree. We try the
- * legacy path first, then fall back to a tree search, so both keep working.
+ * The component instance (via `this` in the render patch) carries it as
+ * `props.overview.appid`. Older Steam clients also exposed it on the owner
+ * fiber as `_owner.pendingProps.overview.appid`; newer clients (Oct 2025+)
+ * instead carry it as `app.appid` somewhere in the `props.children` tree.
  */
-const getAppId = (component: any): number | undefined => {
-  const legacy = component?._owner?.pendingProps?.overview?.appid
+const getAppId = (component: any, instance?: any): number | undefined => {
+  const legacy =
+    instance?.props?.overview?.appid ??
+    component?._owner?.pendingProps?.overview?.appid
   if (typeof legacy === 'number') return legacy
 
   const foundApp = findInReactTree(
@@ -44,13 +47,21 @@ const getAppId = (component: any): number | undefined => {
 
 // Always add before "Properties..."
 const spliceChangeMusic = (children: any[], appid: number) => {
-  children.find((x: any) => x?.key === 'properties')
+  // Remove a previously injected entry so repeated calls stay idempotent.
+  const existingIdx = children.findIndex(
+    (x: any) => x?.key === 'game-theme-music-change-music'
+  )
+  if (existingIdx !== -1) children.splice(existingIdx, 1)
+
   const propertiesMenuItemIdx = children.findIndex((item) =>
     findInReactTree(
       item,
       (x) => x?.onSelected && x.onSelected.toString().includes('AppProperties')
     )
   )
+  // Submenus (e.g. "Manage") have no "Properties...", so leave them alone.
+  if (propertiesMenuItemIdx === -1) return
+
   children.splice(
     propertiesMenuItemIdx,
     0,
@@ -73,18 +84,37 @@ const contextMenuPatch = (LibraryContextMenu: any) => {
       return null
     }
   }
+  if (typeof LibraryContextMenu?.prototype?.render !== 'function') {
+    console.warn(
+      '[GameThemeMusic] Game context menu component was not found; skipping context menu patch.'
+    )
+    return patches
+  }
   patches.outer = afterPatch(
     LibraryContextMenu.prototype,
     'render',
-    (_: Record<string, unknown>[], component: any) => {
-      const appid = getAppId(component)
+    function (this: any, _: Record<string, unknown>[], component: any) {
+      const appid = getAppId(component, this)
       // If we can't resolve the appid, leave the menu untouched rather than
       // throwing — a throw here surfaces as a Decky error overlay.
       if (typeof appid !== 'number') {
         return component
       }
 
-      if (!patches.inner) {
+      // Insert on every outer render so new Steam clients (where the returned
+      // wrapper is a function component without a class shouldComponentUpdate)
+      // still get the item on first open.
+      if (Array.isArray(component?.props?.children)) {
+        spliceChangeMusic(component.props.children, appid)
+      }
+
+      // Older clients render a class wrapper whose shouldComponentUpdate fires
+      // on app overview refreshes without re-running this outer render. Patch
+      // it too when it exists.
+      if (
+        !patches.inner &&
+        typeof component?.type?.prototype?.shouldComponentUpdate === 'function'
+      ) {
         patches.inner = afterPatch(
           component.type.prototype,
           'shouldComponentUpdate',
@@ -117,8 +147,6 @@ const contextMenuPatch = (LibraryContextMenu: any) => {
             return shouldUpdate
           }
         )
-      } else {
-        spliceChangeMusic(component.props.children, appid)
       }
 
       return component
@@ -147,12 +175,49 @@ const exportIncludes = (e: any, needle: string): boolean => {
 }
 
 /**
- * Game context menu component.
+ * Checks whether a module-scoped variable is the game context menu class.
+ * The method names are preserved across Steam client builds while the class
+ * itself is minified and no longer exported.
  */
-export const LibraryContextMenu = fakeRenderComponent(
-  Object.values(
-    findModuleByExport((e) => exportIncludes(e, '().LibraryContextMenu')) ?? {}
-  ).find((sibling) => exportIncludes(sibling, 'navigator:')) as any
-).type
+const isLibraryContextMenuClass = (variable: any): boolean =>
+  typeof variable === 'function' &&
+  typeof variable.prototype?.render === 'function' &&
+  typeof variable.prototype?.AddToNewCollection === 'function' &&
+  typeof variable.prototype?.AddToFavorites === 'function' &&
+  typeof variable.prototype?.BuildManageSubmenu === 'function'
+
+const resolveLibraryContextMenu = (): any => {
+  // Current Steam clients bundle the UI as ES modules and keep the context
+  // menu class as a module-scoped variable. Newer Decky @decky/ui exposes
+  // `findVar` to look up those variables in resolved module scopes.
+  if (typeof findVar === 'function') {
+    const found = findVar((variable) => isLibraryContextMenuClass(variable))
+    if (typeof found === 'function') return found
+  }
+
+  // Older Steam clients exported the class from a webpack module. Keep this
+  // as a fallback for older Decky Loader versions without `findVar`.
+  try {
+    const module = findModuleByExport((e) =>
+      exportIncludes(e, '().LibraryContextMenu')
+    )
+    if (!module || typeof module !== 'object') return undefined
+
+    const component = Object.values(module).find((sibling) =>
+      exportIncludes(sibling, 'navigator:')
+    )
+    if (typeof component !== 'function') return undefined
+
+    return fakeRenderComponent(component)?.type
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Game context menu component. May be undefined if Steam changed its
+ * internals; contextMenuPatch handles that case without crashing the plugin.
+ */
+export const LibraryContextMenu = resolveLibraryContextMenu()
 
 export default contextMenuPatch

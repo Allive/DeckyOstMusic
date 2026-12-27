@@ -28,6 +28,12 @@ const useThemeMusic = (appId: number) => {
         if (newAudio?.length) {
           return setAudio({ videoId: cache.videoId, audioUrl: newAudio })
         }
+        if (resolver.getLastError()) {
+          console.error(
+            '[GameThemeMusic] theme resolution failed:',
+            resolver.getLastError()
+          )
+        }
       } else if (settings.defaultMuted) {
         return setAudio({ videoId: '', audioUrl: '' })
       } else {
@@ -36,6 +42,12 @@ const useThemeMusic = (appId: number) => {
           return
         }
         if (!newAudio?.audioUrl?.length) {
+          if (resolver.getLastError()) {
+            console.error(
+              '[GameThemeMusic] theme search failed:',
+              resolver.getLastError()
+            )
+          }
           return setAudio({ videoId: '', audioUrl: '' })
         }
         // Mirror the manual-selection path (selectNewAudio in changePage): when
@@ -43,10 +55,16 @@ const useThemeMusic = (appId: number) => {
         // disk. Without this, leaving the default pick only ever streamed it and
         // nothing was downloaded.
         if (settings.downloadAudio) {
-          await resolver.downloadAudio({
+          const downloaded = await resolver.downloadAudio({
             id: newAudio.videoId,
             url: newAudio.audioUrl
           })
+          if (!downloaded) {
+            console.error(
+              '[GameThemeMusic] theme download failed:',
+              resolver.getLastError()
+            )
+          }
           if (ignore) {
             return
           }
