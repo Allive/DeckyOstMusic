@@ -98,7 +98,8 @@ export async function prefetchRecentThemes(settings: Settings): Promise<void> {
         console.error(
           '[GameThemeMusic] prefetch download failed for',
           app.appid,
-          videoId
+          videoId,
+          resolver.getLastError()
         )
       }
     } catch (err) {

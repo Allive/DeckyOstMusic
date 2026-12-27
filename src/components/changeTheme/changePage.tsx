@@ -55,13 +55,29 @@ export default function ChangePage({
     audioUrl: string
   }) {
     if (settings.downloadAudio) {
-      const success = await getResolver(settings.useYtDlp).downloadAudio({
+      const resolver = getResolver(settings.useYtDlp)
+      const success = await resolver.downloadAudio({
         id: audio.videoId,
         url: audio.audioUrl
       })
       if (!success) {
+        const detail = resolver.getLastError()
         showModal(
-          <ModalRoot>{t('downloadFailedDetail')}</ModalRoot>,
+          <ModalRoot>
+            <div>{t('downloadFailedDetail')}</div>
+            {detail && (
+              <div
+                style={{
+                  marginTop: '8px',
+                  fontSize: '12px',
+                  opacity: 0.85,
+                  overflowWrap: 'anywhere'
+                }}
+              >
+                {detail}
+              </div>
+            )}
+          </ModalRoot>,
           undefined,
           { strTitle: t('downloadFailed') }
         )

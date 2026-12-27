@@ -29,7 +29,7 @@ export default function AudioPlayer({
   const [loading, setLoading] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const [audioUrl, setAudio] = useState<string | undefined>()
-  const [resolveFailed, setResolveFailed] = useState(false)
+  const [resolveError, setResolveError] = useState<string | null>(null)
   const { settings, isLoading: settingsLoading } = useSettings()
 
   const audioPlayer = useAudioPlayer(audioUrl)
@@ -38,19 +38,21 @@ export default function AudioPlayer({
     if (audioUrl?.length) return audioUrl
     const resolver = getResolver(settings.useYtDlp)
     setLoading(true)
-    setResolveFailed(false)
+    setResolveError(null)
     try {
       const res = await resolver.getAudioUrlFromVideo(video)
       if (res?.length) {
         setAudio(res)
         return res
       }
+      setResolveError(resolver.getLastError() || t('playbackFailed'))
     } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
       console.error('[GameThemeMusic] failed to resolve audio', err)
+      setResolveError(message || t('playbackFailed'))
     } finally {
       setLoading(false)
     }
-    setResolveFailed(true)
     return undefined
   }
 
@@ -104,7 +106,8 @@ export default function AudioPlayer({
     }
   }
 
-  const hasError = resolveFailed || Boolean(audioPlayer.error)
+  const errorDetail = resolveError || audioPlayer.error
+  const hasError = Boolean(errorDetail)
 
   return (
     <div>
@@ -220,13 +223,29 @@ export default function AudioPlayer({
             </div>
             {hasError && (
               <div
+                title={errorDetail ?? undefined}
                 style={{
                   color: '#e5a00d',
-                  fontSize: '12px',
-                  textAlign: 'center'
+                  fontSize: '11px',
+                  textAlign: 'center',
+                  overflowWrap: 'anywhere',
+                  lineHeight: 1.25,
+                  maxHeight: '64px',
+                  overflow: 'hidden'
                 }}
               >
-                {t('playbackFailed')}
+                <div>{t('playbackFailed')}</div>
+                {errorDetail && errorDetail !== t('playbackFailed') && (
+                  <div
+                    style={{
+                      opacity: 0.85,
+                      fontSize: '10px',
+                      marginTop: '2px'
+                    }}
+                  >
+                    {errorDetail}
+                  </div>
+                )}
               </div>
             )}
           </div>

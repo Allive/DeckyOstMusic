@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useAudioLoaderCompatState } from '../state/AudioLoaderCompatState'
 
+const MEDIA_ERROR_DESCRIPTIONS: Record<number, string> = {
+  1: 'Audio playback was aborted.',
+  2: 'Network error while loading the audio.',
+  3: 'The audio could not be decoded.',
+  4: 'Audio format not supported or the source could not be loaded.'
+}
+
 const useAudioPlayer = (
   audioUrl: string | undefined
 ): {
@@ -35,11 +42,13 @@ const useAudioPlayer = (
     }
     const onError = () => {
       const mediaError = audioPlayer.error
-      const message = mediaError
-        ? `audio error ${mediaError.code}${
-            mediaError.message ? `: ${mediaError.message}` : ''
-          }`
-        : 'unknown audio error'
+      const description = mediaError
+        ? MEDIA_ERROR_DESCRIPTIONS[mediaError.code] ||
+          `Media error ${mediaError.code}.`
+        : 'Unknown audio playback error.'
+      const message = mediaError?.message
+        ? `${description} (${mediaError.message})`
+        : description
       console.error('[GameThemeMusic] audio playback error:', message)
       setError(message)
       setIsReady(false)
